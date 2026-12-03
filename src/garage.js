@@ -1,8 +1,9 @@
 import { PARTS, PART_IDS, GARAGE_SIZES, PAINTS } from './parts.js';
-import { validateBuild, computeStats, tryPlace, tryRemove, tryUpgradeGarage } from './rocket.js';
+import { validateBuild, computeStats, tryPlace, tryRemove, tryUpgradeGarage, buildValue } from './rocket.js';
 import { drawBrick } from './draw.js';
 import { ACHIEVEMENTS } from './achievements.js';
-import { rocketPower } from './enemies.js';
+import { rocketPower, threatLevel } from './enemies.js';
+import { SKILLS } from './skills.js';
 
 const $ = id => document.getElementById(id);
 
@@ -148,6 +149,9 @@ export class Garage {
       <div>⚡ Energy: <b>${s.energyMax}</b></div>
       <div>🔫 Weapons: <b>${weapons}</b></div>
       <div>💪 Power: <b>${Math.round(rocketPower(s))}</b></div>
-      <div>${s.hasBoost ? '🚀 Boost ✓' : ''} ${s.hasShield ? '🔵 Barrier ✓' : ''}</div>`;
+      <div>💰 Value: <b>${buildValue(this.save.bricks)}</b></div>
+      <div>☠️ Danger: <b>${threatLevel(rocketPower(s), 0, buildValue(this.save.bricks)).toFixed(1)}</b></div>
+      ${Object.keys(s.skills).length ? `<div>✨ Skills: <b>${Object.entries(s.skills).map(([id, n]) => SKILLS[id].icon + (n > 1 ? '×' + n : '')).join(' ')}</b></div>` : ''}
+      <div>${s.hasBoost ? `🚀 Boost ×${s.boostPower}` : ''} ${s.hasShield ? '🔵 Barrier ✓' : ''}</div>`;
   }
 }

@@ -19,7 +19,7 @@ const garage = new Garage(save, {
 });
 
 const flight = new Flight({
-  onEnd: ({ crashed, coins, time, altitude, unlocks, kills, bossKills, achievements }) => {
+  onEnd: ({ crashed, coins, time, altitude, unlocks, kills, bossKills, achievements, events }) => {
     save.coins += coins;
     save.best = Math.max(save.best, altitude);
     const earned = [...achievements, ...checkAchievements(save)];
@@ -31,6 +31,7 @@ const flight = new Flight({
       📏 Highest: <b>${Math.floor(altitude)} m</b><br>
       🪙 Coins earned: <b>${coins}</b><br>
       👾 Aliens destroyed: <b>${kills}</b><br>
+      ${events ? `🌪️ Events survived: <b>${events}</b><br>` : ''}
       ${bossKills.length ? `⚔️ Bosses defeated: <b>${bossKills.map(id => `${BOSSES[id].emoji} ${BOSSES[id].name}`).join(', ')}</b><br>` : ''}
       ${parts ? `🎁 New parts: <b>${parts}</b><br>` : ''}
       ${earned.length ? `🏅 Achievements: <b>${earned.map(a => `${a.icon} ${a.name}`).join(', ')}</b><br>` : ''}

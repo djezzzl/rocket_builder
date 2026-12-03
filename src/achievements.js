@@ -1,4 +1,4 @@
-const BOSS_IDS = ['king', 'mother', 'kraken', 'dragon'];
+const BOSS_IDS = ['king', 'mother', 'kraken', 'dragon', 'golem', 'voideye', 'titan'];
 const totalBosses = s => BOSS_IDS.reduce((t, id) => t + (s.stats.bosses[id] || 0), 0);
 
 export const ACHIEVEMENTS = [
@@ -10,9 +10,15 @@ export const ACHIEVEMENTS = [
   { id: 'boss-mother', icon: '🛸', name: 'Mothership Down', desc: 'Defeat the Alien Mothership',        reward: 250,  check: s => s.stats.bosses.mother >= 1 },
   { id: 'boss-kraken', icon: '🐙', name: 'Kraken Tamer',    desc: 'Defeat the Space Kraken',            reward: 400,  check: s => s.stats.bosses.kraken >= 1 },
   { id: 'boss-dragon', icon: '🐉', name: 'Dragon Slayer',   desc: 'Defeat the Star Dragon',             reward: 600,  check: s => s.stats.bosses.dragon >= 1 },
-  { id: 'boss-all',    icon: '🏆', name: 'Boss Master',     desc: 'Defeat all four bosses',             reward: 1000, check: s => BOSS_IDS.every(id => s.stats.bosses[id] >= 1) },
+  { id: 'boss-golem',  icon: '💎', name: 'Crystal Breaker', desc: 'Defeat the Crystal Golem',           reward: 700,  check: s => s.stats.bosses.golem >= 1 },
+  { id: 'boss-voideye',icon: '👁️', name: 'Void Walker',     desc: 'Defeat the Void Eye',                reward: 900,  check: s => s.stats.bosses.voideye >= 1 },
+  { id: 'boss-titan',  icon: '🤖', name: 'Titan Toppler',   desc: 'Defeat the Robo Titan',              reward: 1200, check: s => s.stats.bosses.titan >= 1 },
+  { id: 'boss-all',    icon: '🏆', name: 'Boss Master',     desc: 'Defeat every boss',             reward: 1000, check: s => BOSS_IDS.every(id => s.stats.bosses[id] >= 1) },
   { id: 'boss-10',     icon: '⚔️', name: 'Boss Hunter',     desc: 'Defeat 10 bosses',                   reward: 800,  check: s => totalBosses(s) >= 10 },
   { id: 'flawless',    icon: '💎', name: 'Untouchable',     desc: 'Defeat a boss without getting hit',  reward: 500,  check: s => s.stats.flawless >= 1 },
+  { id: 'events-1',    icon: '🌪️', name: 'Storm Survivor',  desc: 'Survive your first space event',     reward: 50,   check: s => s.stats.events >= 1 },
+  { id: 'events-25',   icon: '🎖️', name: 'Event Legend',    desc: 'Survive 25 space events',            reward: 1000, check: s => s.stats.events >= 25 },
+  { id: 'skills-50',   icon: '✨', name: 'Skill Master',    desc: 'Use skills 50 times',                reward: 300,  check: s => s.stats.skills >= 50 },
   { id: 'saturn',      icon: '🪐', name: 'Ring Rider',      desc: 'Fly up to 20000 m',                  reward: 300,  check: s => s.best >= 20000 },
 ];
 

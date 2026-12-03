@@ -1,5 +1,7 @@
 import { PARTS, WEAPONS, CELL } from './parts.js';
-import { computeStats, coinRate, rollCrate } from './rocket.js';
+import { computeStats, coinRate, rollCrate, buildValue } from './rocket.js';
+import { SKILLS, skillCooldown, skillPower, updateHoles, drawHoles } from './skills.js';
+import { EVENTS, EVENT_IDS, eventReward, eventIntensity } from './events.js';
 import { ENEMIES, BOSSES, BOSS_ORDER, rocketPower, threatLevel, enemyScale, makeEnemy, makeBoss, pickEnemyType, pickBoss } from './enemies.js';
 import { checkAchievements } from './achievements.js';
 import { makeRocketSprite } from './draw.js';
@@ -10,6 +12,13 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
 const isDead = t => t.dead || (t.owner && t.owner.dead);
+
+// Frost-hit things move slower for a while.
+function slowFactor(t, dt, k = 0.4) {
+  if (!t.slowT) return 1;
+  t.slowT = Math.max(0, t.slowT - dt);
+  return k;
+}
 
 function nearest(list, x, y, range) {
   let best = null, bd = range;
@@ -61,6 +70,10 @@ export class Flight {
     this.input.bindHold($('btn-boost'), 'boost');
     this.input.bindHold($('btn-barrier'), 'barrier');
     $('btn-home').onclick = () => this.finish(false);
+    window.addEventListener('keydown', e => {
+      const i = Number(e.key) - 1;
+      if (this.running && this.skills?.[i]) this.useSkill(i);
+    });
     this.stars = [0.15, 0.35, 0.6].map(depth => ({
       depth,
       pts: Array.from({ length: 70 }, () => [Math.random() * 1024, Math.random() * 1024, Math.random() * 1.5 + 0.5]),
@@ -78,7 +91,12 @@ export class Flight {
     this.rocket = { x: 0, y: -s.radius, vx: 0, vy: 0, a: 0, hp: s.hp, energy: s.energyMax, inv: 0, cooldowns: s.weapons.map(() => rand(0, 0.3)) };
     this.meteors = []; this.shots = []; this.pickups = []; this.particles = [];
     this.enemies = []; this.enemyShots = []; this.beams = []; this.rings = []; this.boss = null;
-    this.power = rocketPower(s); this.threat = threatLevel(this.power, 0); this.hasWeapons = s.weapons.length > 0;
+    this.power = rocketPower(s); this.value = buildValue(save.bricks);
+    this.threat = threatLevel(this.power, 0, this.value); this.hasWeapons = s.weapons.length > 0;
+    this.holes = []; this.freezeT = 0; this.warpT = 0; this.nitroT = 0;
+    this.event = null; this.eventTimer = rand(25, 40); this.eventsPassed = 0;
+    $('eventbar').classList.add('hidden');
+    this.setupSkills();
     this.spawnE = 0; this.bossTimer = 60; this.bossCount = 0; this.kills = 0; this.bossKills = []; this.achievements = [];
     $('bossbar').classList.add('hidden');
     this.time = 0; this.coins = 0; this.maxAlt = 0; this.unlocks = [];
@@ -141,16 +159,20 @@ export class Flight {
       r.a = wrapAngle(r.a + clamp(diff, -step, step));
       throttle = dir.mag * clamp(Math.cos(diff), 0.25, 1);
     }
-    this.boosting = s.hasBoost && this.input.boost && r.energy > 1;
+    this.nitroT = Math.max(0, this.nitroT - dt);
+    const nitro = this.nitroT > 0;
+    this.boosting = nitro || (s.hasBoost && this.input.boost && r.energy > 1);
     this.shielding = s.hasShield && this.input.barrier && r.energy > 1;
-    if (this.boosting) { r.energy -= 22 * dt; throttle = Math.max(throttle, 1); }
+    if (this.boosting) { if (!nitro) r.energy -= 22 * dt; throttle = Math.max(throttle, 1); }
     if (this.shielding) r.energy -= 18 * dt;
     if (!this.boosting && !this.shielding) r.energy = Math.min(s.energyMax, r.energy + s.recharge * dt);
     r.energy = Math.max(0, r.energy);
     this.throttle = throttle;
 
     const fx = Math.sin(r.a), fy = -Math.cos(r.a);
-    const acc = s.accel * throttle * (this.boosting ? 2 : 1);
+    // Boosters stack: more booster levels mean a stronger kick and higher top speed.
+    const bp = Math.min(6, Math.max(1, s.boostPower));
+    const acc = s.accel * throttle * (this.boosting ? 1.6 + 0.4 * bp : 1);
     r.vx += fx * acc * dt; r.vy += fy * acc * dt;
     // Gentle gravity toward Earth center, fading with distance.
     const ex = 0, ey = EARTH_R;
@@ -158,7 +180,8 @@ export class Flight {
     const g = 45 * (EARTH_R / dist) ** 2;
     r.vx -= (dx / dist) * g * dt; r.vy -= (dy / dist) * g * dt;
     r.vx *= 1 - 0.35 * dt; r.vy *= 1 - 0.35 * dt;
-    const max = s.maxSpeed * (this.boosting ? 1.7 : 1);
+    this.warpT = Math.max(0, this.warpT - dt);
+    const max = this.warpT > 0 ? 1400 : s.maxSpeed * (this.boosting ? 1.4 + 0.25 * bp : 1);
     const sp = Math.hypot(r.vx, r.vy);
     if (sp > max) { r.vx *= max / sp; r.vy *= max / sp; }
     r.x += r.vx * dt; r.y += r.vy * dt;
@@ -175,6 +198,7 @@ export class Flight {
     const alt = this.altitude;
     this.maxAlt = Math.max(this.maxAlt, alt);
     if (alt > 20) this.coins += coinRate(alt) * dt;
+    if (s.regen) r.hp = Math.min(s.hp, r.hp + s.regen * dt);
     if (s.hp && r.hp / s.hp < 0.3 && Math.random() < dt * 20) this.puff(r.x, r.y, '#777', 1, 30);
     for (const lm of LANDMARKS) if (alt >= lm.alt && !this.reached.has(lm.name)) {
       this.reached.add(lm.name);
@@ -184,12 +208,19 @@ export class Flight {
     }
 
     this.spawn(dt, alt);
+    this.updateEvent(dt);
+    this.updateSkills(dt);
+    // Time Freeze stops every enemy thing; the rocket keeps moving.
+    this.freezeT = Math.max(0, this.freezeT - dt);
+    const edt = this.freezeT > 0 ? 0 : dt;
     this.updateWeapons(dt);
     this.updateShots(dt);
-    this.updateMeteors(dt);
-    this.updateEnemies(dt);
-    this.updateBoss(dt);
-    this.updateEnemyShots(dt);
+    this.updateMeteors(edt);
+    this.updateEnemies(edt);
+    this.updateBoss(edt);
+    this.updateEnemyShots(edt);
+    this.updateEffects(dt);
+    updateHoles(this, dt);
     this.cleanupDead();
     this.updatePickups(dt);
     r.inv = Math.max(0, r.inv - dt);
@@ -200,17 +231,22 @@ export class Flight {
 
   zoom() { return clamp(Math.min(this.w, this.h) / (this.stats.radius * 2 * 5), 0.5, 1.7); }
 
+  // A point just off screen, mostly ahead of the rocket's motion so flying forward meets action.
+  ringPoint() {
+    const r = this.rocket, vr = this.viewRadius();
+    const sp = Math.hypot(r.vx, r.vy);
+    const base = sp > 40 ? Math.atan2(r.vy, r.vx) : rand(-Math.PI, Math.PI);
+    const ang = base + rand(-1.4, 1.4);
+    const d = vr + rand(40, 160);
+    return [r.x + Math.cos(ang) * d, r.y + Math.sin(ang) * d];
+  }
+
+  pickEnemyType() { return pickEnemyType(this.threat); }
+
   spawn(dt, alt) {
     const r = this.rocket, vr = this.viewRadius();
-    const ring = () => {
-      // Spawn mostly ahead of the rocket's motion so flying forward meets action.
-      const sp = Math.hypot(r.vx, r.vy);
-      const base = sp > 40 ? Math.atan2(r.vy, r.vx) : rand(-Math.PI, Math.PI);
-      const ang = base + rand(-1.4, 1.4);
-      const d = vr + rand(40, 160);
-      return [r.x + Math.cos(ang) * d, r.y + Math.sin(ang) * d];
-    };
-    this.threat = threatLevel(this.power, this.time);
+    const ring = () => this.ringPoint();
+    this.threat = threatLevel(this.power, this.time, this.value);
     if (alt > 120) {
       const rate = Math.min(3.5, 0.5 + this.time / 35 + alt / 8000) * (this.boss ? 0.5 : 1);
       this.spawnM += dt * rate;
@@ -232,7 +268,11 @@ export class Flight {
         this.spawnEnemy(pickEnemyType(this.threat), x, y);
       }
     }
-    if (!this.boss && this.hasWeapons && alt > 300) {
+    if (!this.boss && !this.event && alt > 300 && this.time > 25) {
+      this.eventTimer -= dt;
+      if (this.eventTimer <= 0) this.startEvent();
+    }
+    if (!this.boss && !this.event && this.hasWeapons && alt > 300) {
       this.bossTimer -= dt;
       if (this.bossTimer <= 0) this.spawnBoss();
     }
@@ -242,7 +282,7 @@ export class Flight {
       if (alt < 60) continue;
       const [x, y] = ring();
       const roll = Math.random();
-      const type = roll < 0.6 ? 'coin' : roll < 0.75 ? 'repair' : roll < 0.87 ? 'energy' : 'crate';
+      const type = roll < 0.55 ? 'coin' : roll < 0.68 ? 'repair' : roll < 0.78 ? 'energy' : roll < 0.88 ? 'nitro' : 'crate';
       this.pickups.push({ x, y, vx: rand(-15, 15), vy: rand(-15, 15), type, t: 0 });
     }
     const far = vr * 2.5;
@@ -285,6 +325,72 @@ export class Flight {
 
   enemyShoot(x, y, a, speed, dmg, color, radius = 5) {
     this.enemyShots.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, dmg, color, r: radius, life: 5 });
+  }
+
+  setupSkills() {
+    const box = $('skills');
+    box.innerHTML = '';
+    this.skills = Object.entries(this.stats.skills).map(([id, n], i) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn round skill';
+      btn.innerHTML = `<span>${SKILLS[id].icon}</span><small>${SKILLS[id].name}</small>`;
+      btn.addEventListener('pointerdown', e => { e.preventDefault(); this.useSkill(i); });
+      box.appendChild(btn);
+      return { id, cd: skillCooldown(id, n), t: 0, btn };
+    });
+  }
+
+  useSkill(i) {
+    const sk = this.skills[i];
+    if (!sk || sk.t > 0 || this.over) return;
+    sk.t = sk.cd;
+    SKILLS[sk.id].run(this, skillPower(this.threat));
+    this.save.stats.skills += 1;
+    this.toast(`${SKILLS[sk.id].icon} ${SKILLS[sk.id].name}!`);
+    if (navigator.vibrate) navigator.vibrate(30);
+  }
+
+  updateSkills(dt) {
+    for (const sk of this.skills) {
+      sk.t = Math.max(0, sk.t - dt);
+      const k = sk.t / sk.cd;
+      sk.btn.style.setProperty('--cd', `${k * 360}deg`);
+      sk.btn.classList.toggle('ready', k === 0);
+    }
+  }
+
+  startEvent() {
+    const id = EVENT_IDS[Math.floor(Math.random() * EVENT_IDS.length)], def = EVENTS[id];
+    const k = eventIntensity(this.threat);
+    this.event = { id, t: def.duration, k };
+    def.start?.(this, this.event, k);
+    this.toast(`${def.icon} ${def.name.toUpperCase()}! ${def.text}`);
+    $('event-name').textContent = `${def.icon} ${def.name}`;
+    $('eventbar').classList.remove('hidden');
+    this.shake = 6;
+  }
+
+  updateEvent(dt) {
+    const ev = this.event;
+    if (!ev) return;
+    const def = EVENTS[ev.id];
+    ev.t -= dt;
+    def.update(this, ev, dt, ev.k);
+    $('event-time').textContent = `${Math.ceil(Math.max(0, ev.t))}s`;
+    $('event-fill').style.width = `${clamp(ev.t / def.duration, 0, 1) * 100}%`;
+    if (ev.t > 0) return;
+    this.event = null;
+    this.eventTimer = rand(35, 60);
+    $('eventbar').classList.add('hidden');
+    this.eventsPassed += 1;
+    this.save.stats.events += 1;
+    if (def.reward) this.toast(`${def.icon} Gold Rush over!`);
+    else {
+      const bonus = eventReward(this.threat);
+      this.coins += bonus;
+      this.toast(`✅ You survived the ${def.name}! +🪙${bonus}`);
+    }
+    this.checkAch();
   }
 
   toWorld(lx, ly) {
@@ -363,14 +469,16 @@ export class Flight {
           s.vx = Math.cos(na) * spec.speed; s.vy = Math.sin(na) * spec.speed;
         }
       }
-      if ((s.type === 'missile' || s.type === 'star') && Math.random() < 0.7) this.puff(s.x, s.y, s.type === 'star' ? '#fff9c4' : '#ffb347', 1, 15);
+      if ((s.type === 'missile' || s.type === 'star' || s.type === 'swarm') && Math.random() < 0.7) this.puff(s.x, s.y, s.type === 'star' ? '#fff9c4' : '#ffb347', 1, 15);
       s.x += s.vx * dt; s.y += s.vy * dt;
       for (const t of targets) {
         if (isDead(t) || s.hitSet?.has(t.owner || t)) continue;
         if (Math.hypot(t.x - s.x, t.y - s.y) >= t.r + spec.radius) continue;
-        this.hurt(t, spec.damage);
+        const dmg = spec.damage * (s.mult || 1);
+        this.hurt(t, dmg);
+        if (spec.slow) (t.owner || t).slowT = spec.slow;
         this.puff(s.x, s.y, spec.color, 6, 80);
-        if (spec.splash) for (const o of uniqueOwners(targets)) if (o !== t && Math.hypot(o.x - s.x, o.y - s.y) < spec.splash + o.r) this.hurt(o, spec.damage / 2);
+        if (spec.splash) for (const o of uniqueOwners(targets)) if (o !== t && Math.hypot(o.x - s.x, o.y - s.y) < spec.splash + o.r) this.hurt(o, dmg / 2);
         if (spec.pierce) s.hitSet.add(t.owner || t);
         else { s.life = 0; break; }
       }
@@ -476,7 +584,8 @@ export class Flight {
 
   updateMeteors(dt) {
     for (const m of this.meteors) {
-      m.x += m.vx * dt; m.y += m.vy * dt; m.rot += m.spin * dt; m.hit = Math.max(0, m.hit - dt);
+      const k = slowFactor(m, dt);
+      m.x += m.vx * dt * k; m.y += m.vy * dt * k; m.rot += m.spin * dt; m.hit = Math.max(0, m.hit - dt);
     }
     for (const m of this.meteors) {
       if (this.barrierTouch(m.x, m.y, m.r)) {
@@ -493,8 +602,9 @@ export class Flight {
 
   updateEnemies(dt) {
     for (const e of this.enemies) {
-      ENEMIES[e.type].update(e, this, dt);
-      e.x += e.vx * dt; e.y += e.vy * dt; e.hit = Math.max(0, e.hit - dt);
+      const k = slowFactor(e, dt);
+      ENEMIES[e.type].update(e, this, dt * k);
+      e.x += e.vx * dt * k; e.y += e.vy * dt * k; e.hit = Math.max(0, e.hit - dt);
       if (this.barrierTouch(e.x, e.y, e.r)) {
         this.rocket.energy = Math.max(0, this.rocket.energy - 8);
         e.hp = 0;
@@ -508,8 +618,9 @@ export class Flight {
   updateBoss(dt) {
     const b = this.boss;
     if (!b) return;
-    BOSSES[b.id].update(b, this, dt);
-    b.x += b.vx * dt; b.y += b.vy * dt; b.hit = Math.max(0, b.hit - dt);
+    const k = slowFactor(b, dt, 0.6);
+    BOSSES[b.id].update(b, this, dt * k);
+    b.x += b.vx * dt * k; b.y += b.vy * dt * k; b.hit = Math.max(0, b.hit - dt);
     const r = this.rocket;
     // Bosses catch up when left far behind, unless the rocket is boosting away.
     const gap = Math.hypot(r.x - b.x, r.y - b.y), keep = this.viewRadius() * 0.8;
@@ -538,6 +649,9 @@ export class Flight {
       else if (this.rocketTouch(s.x, s.y, s.r)) { s.life = 0; this.puff(s.x, s.y, s.color, 6, 80); this.hitRocket(s.dmg, s.x, s.y, 40); }
     }
     this.enemyShots = this.enemyShots.filter(s => s.life > 0);
+  }
+
+  updateEffects(dt) {
     for (const fx of [...this.beams, ...this.rings]) fx.life -= dt;
     this.beams = this.beams.filter(b => b.life > 0);
     this.rings = this.rings.filter(b => b.life > 0);
@@ -566,6 +680,7 @@ export class Flight {
     if (p.type === 'coin') { const v = p.value ?? 3 + Math.floor(this.altitude / 1500); this.coins += v; this.puff(p.x, p.y, '#ffd700', 6, 60); }
     if (p.type === 'repair') { r.hp = Math.min(s.hp, r.hp + Math.ceil(s.hp * 0.25)); this.toast('🔧 Repaired!'); }
     if (p.type === 'energy') { r.energy = s.energyMax; if (s.hasBoost || s.hasShield) this.toast('⚡ Energy full!'); else this.coins += 3; }
+    if (p.type === 'nitro') { this.nitroT = 6; this.toast('💨 NITRO! Full speed!'); }
     if (p.type === 'crate') {
       const res = rollCrate(this.save);
       if (res.type === 'unlock') { this.unlocks.push(res.part); this.toast(`🎁 New part: ${PARTS[res.part].icon} ${PARTS[res.part].name}!`); }
@@ -595,7 +710,7 @@ export class Flight {
     this.input.boost = this.input.barrier = false;
     this.input.stick = null;
     this.onEnd({ crashed, coins: Math.floor(this.coins), time: this.time, altitude: this.maxAlt, unlocks: this.unlocks,
-      kills: this.kills, bossKills: this.bossKills, achievements: this.achievements });
+      kills: this.kills, bossKills: this.bossKills, achievements: this.achievements, events: this.eventsPassed });
     this.ended = false;
   }
 
@@ -674,7 +789,15 @@ export class Flight {
     this.drawEarth(ctx);
 
     for (const p of this.pickups) this.drawPickup(ctx, p);
+    drawHoles(ctx, this);
     for (const m of this.meteors) {
+      if (m.comet) {
+        const sp = Math.hypot(m.vx, m.vy) || 1;
+        const g = ctx.createLinearGradient(m.x, m.y, m.x - m.vx / sp * m.r * 8, m.y - m.vy / sp * m.r * 8);
+        g.addColorStop(0, 'rgba(255,152,0,0.9)'); g.addColorStop(1, 'rgba(255,82,0,0)');
+        ctx.strokeStyle = g; ctx.lineWidth = m.r * 1.6; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(m.x - m.vx / sp * m.r * 8, m.y - m.vy / sp * m.r * 8); ctx.stroke();
+      }
       ctx.save();
       ctx.translate(m.x, m.y); ctx.rotate(m.rot);
       ctx.beginPath();
@@ -696,6 +819,7 @@ export class Flight {
     for (const e of this.enemies) {
       ctx.save(); ctx.translate(e.x, e.y);
       ENEMIES[e.type].draw(ctx, e, this.time);
+      if (e.slowT > 0) { ctx.globalAlpha = 0.4; ctx.fillStyle = '#81d4fa'; ctx.beginPath(); ctx.arc(0, 0, e.r * 1.2, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
       if (e.hit > 0) { ctx.globalAlpha = 0.6; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 0, e.r * 1.1, 0, Math.PI * 2); ctx.fill(); }
       ctx.restore();
     }
@@ -765,6 +889,16 @@ export class Flight {
     }
     ctx.restore();
 
+    if (this.freezeT > 0) {
+      ctx.fillStyle = `rgba(150,220,255,${0.18 + 0.05 * Math.sin(this.time * 6)})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 24px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(`🧊 FROZEN ${Math.ceil(this.freezeT)}`, 16, 110);
+    }
+    if (this.nitroT > 0) {
+      ctx.fillStyle = '#ffab40'; ctx.font = 'bold 24px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(`💨 NITRO ${Math.ceil(this.nitroT)}`, 16, 140);
+    }
     // Joystick
     const st = this.input.stick;
     if (st) {
@@ -843,14 +977,14 @@ export class Flight {
       ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#fff3a0'; ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
     } else {
-      const glow = { repair: '#4bd65a', energy: '#36aebf', crate: '#ffcd03' }[p.type];
+      const glow = { repair: '#4bd65a', energy: '#36aebf', crate: '#ffcd03', nitro: '#ff9100' }[p.type];
       ctx.shadowColor = glow; ctx.shadowBlur = 18;
       ctx.fillStyle = p.type === 'crate' ? '#a0522d' : 'rgba(0,0,0,.5)';
       ctx.fillRect(-16, -16, 32, 32);
       ctx.shadowBlur = 0;
       ctx.strokeStyle = glow; ctx.lineWidth = 3; ctx.strokeRect(-16, -16, 32, 32);
       ctx.font = '20px system-ui, "Apple Color Emoji", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText({ repair: '🔧', energy: '⚡', crate: '❓' }[p.type], 0, 1);
+      ctx.fillText({ repair: '🔧', energy: '⚡', crate: '❓', nitro: '💨' }[p.type], 0, 1);
     }
     ctx.restore();
   }

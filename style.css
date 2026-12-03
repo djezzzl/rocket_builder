@@ -105,3 +105,18 @@ html, body {
 .ach .icon { font-size: 2rem; }
 .ach.locked { opacity: .45; filter: grayscale(1); }
 .ach .reward { font-size: .85rem; opacity: .8; }
+
+.eventbar .track { border-color: #ffab00; }
+.fill.event { background: linear-gradient(90deg, #ff6d00, #ffd600); transition: none; }
+.skills {
+  position: absolute; right: calc(env(safe-area-inset-right) + 130px); bottom: calc(env(safe-area-inset-bottom) + 24px);
+  display: flex; flex-wrap: wrap-reverse; justify-content: flex-end; gap: 12px; max-width: 50vw;
+}
+.btn.skill {
+  --cd: 0deg; position: relative; overflow: hidden; width: 84px; height: 84px; background: #5e35b1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1;
+}
+.btn.skill span { font-size: 2rem; }
+.btn.skill small { font-size: .6rem; margin-top: 2px; }
+.btn.skill::after { content: ''; position: absolute; inset: 0; background: conic-gradient(rgba(0,0,0,.6) var(--cd), transparent 0); pointer-events: none; }
+.btn.skill.ready { box-shadow: 0 5px 0 rgba(0,0,0,.35), 0 0 16px #b388ff; }

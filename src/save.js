@@ -9,7 +9,8 @@ export function newSave() {
     best: 0,
     flights: 0,
     achievements: [],
-    stats: { meteors: 0, ships: 0, flawless: 0, bosses: { king: 0, mother: 0, kraken: 0, dragon: 0 } },
+    stats: { meteors: 0, ships: 0, flawless: 0, events: 0, skills: 0,
+      bosses: { king: 0, mother: 0, kraken: 0, dragon: 0, golem: 0, voideye: 0, titan: 0 } },
     unlocked: Object.keys(PARTS).filter(id => PARTS[id].unlocked),
     bricks: [
       { x: 1, y: 1, part: 'cockpit', color: 'auto' },

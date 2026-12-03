@@ -26,7 +26,8 @@ export function validateBuild(bricks) {
 
 export function computeStats(bricks) {
   let hp = 0, mass = 0, thrust = 0, turn = 0, energyMax = 30, recharge = 4, magnet = 40;
-  let hasBoost = false, hasShield = false;
+  let hasShield = false, boostPower = 0, regen = 0;
+  const skills = {};
   const weapons = [];
   const n = bricks.length || 1;
   const cx = bricks.reduce((a, b) => a + b.x, 0) / n;
@@ -41,7 +42,9 @@ export function computeStats(bricks) {
     energyMax += p.energy || 0;
     recharge += p.recharge || 0;
     magnet += p.magnet || 0;
-    if (p.boost) hasBoost = true;
+    boostPower += p.boost || 0;
+    regen += p.regen || 0;
+    if (p.skill) skills[p.skill] = (skills[p.skill] || 0) + 1;
     if (p.shield) hasShield = true;
     const lx = (b.x - cx) * CELL, ly = (b.y - cy) * CELL;
     cells.push({ lx, ly, part: b.part, color: b.color });
@@ -51,7 +54,8 @@ export function computeStats(bricks) {
   const accel = thrust ? 50 + thrust / mass : 0;
   const turnRate = 2.2 + turn / Math.sqrt(Math.max(1, mass / 4));
   const maxSpeed = 220 + Math.min(500, accel * 1.2);
-  return { hp, mass, thrust, accel, turnRate, maxSpeed, energyMax, recharge, magnet, hasBoost, hasShield, weapons, cells, radius };
+  const hasBoost = boostPower > 0;
+  return { hp, mass, thrust, accel, turnRate, maxSpeed, energyMax, recharge, magnet, hasBoost, boostPower, hasShield, regen, skills, weapons, cells, radius };
 }
 
 export function coinRate(altitude) {

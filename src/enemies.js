@@ -10,8 +10,9 @@ export function rocketPower(stats) {
   return stats.hp / 5 + stats.weapons.reduce((t, w) => t + weaponDps(w.type), 0);
 }
 
-export function threatLevel(power, time) {
-  return clamp(1 + time / 90 + power / 60, 1, 15);
+// Danger grows with flight time, rocket strength and how much the rocket cost.
+export function threatLevel(power, time, value = 0) {
+  return clamp(1 + time / 90 + power / 80 + Math.max(0, Math.sqrt(value) - 10) / 6, 1, 60);
 }
 
 export function enemyScale(threat) {
@@ -23,7 +24,7 @@ export function availableEnemies(threat) {
   return Object.keys(ENEMIES).filter(id => threat >= ENEMIES[id].minThreat);
 }
 
-export const BOSS_ORDER = ['king', 'mother', 'kraken', 'dragon'];
+export const BOSS_ORDER = ['king', 'mother', 'kraken', 'dragon', 'golem', 'voideye', 'titan'];
 
 // The nth boss of a flight: start at the easiest unbeaten boss, then go round in order.
 export function pickBoss(save, n) {
@@ -41,6 +42,12 @@ function steer(e, tx, ty, speed, dt, grip = 2.5) {
 
 const toRocket = (e, w) => Math.atan2(w.rocket.y - e.y, w.rocket.x - e.x);
 const distRocket = (e, w) => Math.hypot(w.rocket.x - e.x, w.rocket.y - e.y);
+
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy || 1;
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / l, 0, 1);
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
 
 // ---------- Drawing helpers ----------
 
@@ -317,6 +324,136 @@ export const BOSSES = {
       ctx.fillStyle = b.flash ? '#fff' : '#0d47a1'; ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = '#002171'; ctx.stroke();
       ctx.save(); ctx.rotate(Math.PI / 2); eyes(ctx, 0, -h.r * 0.2, h.r * 0.9, true); ctx.restore();
       if (b.breath > 0) disc(ctx, h.r * 1.3, 0, h.r * (0.3 + Math.sin(time * 30) * 0.08), '#ff9100');
+    },
+  },
+  golem: {
+    name: 'Crystal Golem', emoji: '💎', hp: 1000, contact: 40, coins: 800, unlock: 'crystal',
+    init(b) { b.parts = [{ r: 80 }]; },
+    update(b, w, dt) {
+      steer(b, w.rocket.x, w.rocket.y, 75, dt, 0.8);
+      b.rot += dt * 0.4;
+      b.cd = (b.cd ?? 2) - dt;
+      if (b.cd <= 0) {
+        const rage = b.hp < b.maxHp / 2, n = rage ? 16 : 10;
+        b.cd = rage ? 1.8 : 2.8;
+        for (let i = 0; i < n; i++) w.enemyShoot(b.x, b.y, b.rot + (i / n) * TAU, 230, 7 * b.dmgMult, '#80deea', 7);
+      }
+      b.parts[0].x = b.x; b.parts[0].y = b.y;
+    },
+    draw(ctx, b, time) {
+      const r = b.parts[0].r;
+      ctx.save(); ctx.rotate(Math.sin(time * 0.8) * 0.1);
+      for (const [a, len] of [[-2.4, 1.25], [-0.75, 1.3], [-1.57, 1.45]]) {
+        ctx.save(); ctx.rotate(a + Math.PI / 2);
+        ctx.beginPath(); ctx.moveTo(-r * 0.2, -r * 0.6); ctx.lineTo(0, -r * len); ctx.lineTo(r * 0.2, -r * 0.6); ctx.closePath();
+        ctx.fillStyle = '#b2ebf2'; ctx.fill(); ctx.strokeStyle = '#006064'; ctx.lineWidth = 3; ctx.stroke();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) { const a = i / 6 * TAU; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      ctx.closePath();
+      ctx.fillStyle = b.flash ? '#fff' : '#26c6da'; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = '#006064'; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.beginPath(); ctx.moveTo(-r * 0.6, -r * 0.5); ctx.lineTo(0, -r * 0.85); ctx.lineTo(r * 0.1, -r * 0.3); ctx.closePath(); ctx.fill();
+      eyes(ctx, 0, 0, r * 0.75, true);
+      ctx.restore();
+    },
+  },
+  voideye: {
+    name: 'Void Eye', emoji: '👁️', hp: 1300, contact: 45, coins: 1000, unlock: 'blackhole',
+    init(b) { b.parts = [{ r: 70 }]; b.state = 'orbit'; b.st = 0; b.laserA = 0; },
+    update(b, w, dt) {
+      const r = w.rocket;
+      b.orbit = (b.orbit ?? 0) + dt * 0.4;
+      steer(b, r.x + Math.cos(b.orbit) * 360, r.y + Math.sin(b.orbit) * 360, 140, dt, 1);
+      const d = distRocket(b, w);
+      if (d > 220) { r.vx += (b.x - r.x) / d * 70 * dt; r.vy += (b.y - r.y) / d * 70 * dt; }
+      b.st += dt;
+      const want = toRocket(b, w);
+      if (b.state === 'orbit') {
+        b.laserA = want;
+        if (b.st > (b.hp < b.maxHp / 2 ? 2 : 3)) { b.state = 'charge'; b.st = 0; }
+      } else if (b.state === 'charge') {
+        b.laserA += clamp(Math.atan2(Math.sin(want - b.laserA), Math.cos(want - b.laserA)), -1.5 * dt, 1.5 * dt);
+        if (b.st > 1.2) { b.state = 'fire'; b.st = 0; }
+      } else {
+        b.laserA += clamp(Math.atan2(Math.sin(want - b.laserA), Math.cos(want - b.laserA)), -0.5 * dt, 0.5 * dt);
+        const ex = b.x + Math.cos(b.laserA) * 1400, ey = b.y + Math.sin(b.laserA) * 1400;
+        if (segDist(r.x, r.y, b.x, b.y, ex, ey) < 26 + w.stats.radius * 0.6) w.hitRocket(16 * b.dmgMult, b.x, b.y, 120);
+        if (b.st > 1.1) { b.state = 'orbit'; b.st = 0; }
+      }
+      b.parts[0].x = b.x; b.parts[0].y = b.y;
+    },
+    draw(ctx, b, time) {
+      const r = b.parts[0].r;
+      if (b.state !== 'orbit') {
+        ctx.save(); ctx.rotate(b.laserA);
+        if (b.state === 'charge') {
+          ctx.globalAlpha = 0.4 + 0.4 * Math.sin(time * 30); ctx.strokeStyle = '#ff1744'; ctx.lineWidth = 3;
+          ctx.setLineDash([20, 14]); ctx.beginPath(); ctx.moveTo(r, 0); ctx.lineTo(1400, 0); ctx.stroke(); ctx.setLineDash([]);
+        } else {
+          for (const [wd, c] of [[52, 'rgba(213,0,249,0.5)'], [26, '#ea80fc'], [8, '#fff']]) {
+            ctx.strokeStyle = c; ctx.lineWidth = wd + Math.sin(time * 40) * 3;
+            ctx.beginPath(); ctx.moveTo(r * 0.8, 0); ctx.lineTo(1400, 0); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+      for (let i = 0; i < 10; i++) {
+        const a = i / 10 * TAU + time * 0.6;
+        ctx.strokeStyle = '#4a148c'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        ctx.quadraticCurveTo(Math.cos(a + 0.3) * r * 1.4, Math.sin(a + 0.3) * r * 1.4, Math.cos(a + 0.1) * r * 1.6, Math.sin(a + 0.1) * r * 1.6);
+        ctx.stroke();
+      }
+      disc(ctx, 0, 0, r, b.flash ? '#fff' : '#f3e5f5', '#4a148c');
+      const lx = Math.cos(b.laserA) * r * 0.35, ly = Math.sin(b.laserA) * r * 0.35;
+      disc(ctx, lx, ly, r * 0.5, b.state === 'orbit' ? '#7b1fa2' : '#d50000');
+      disc(ctx, lx, ly, r * 0.22, '#000');
+      disc(ctx, lx - r * 0.08, ly - r * 0.1, r * 0.08, '#fff');
+    },
+  },
+  titan: {
+    name: 'Robo Titan', emoji: '🤖', hp: 1700, contact: 50, coins: 1300, unlock: 'hyperdrive',
+    init(b) { b.parts = [{ r: 90 }]; },
+    update(b, w, dt) {
+      const a = toRocket(b, w);
+      steer(b, w.rocket.x - Math.cos(a) * 260, w.rocket.y - Math.sin(a) * 260, 110, dt, 1);
+      b.face = a;
+      b.volleyCd = (b.volleyCd ?? 2) - dt;
+      if (b.volleyCd <= 0) {
+        b.volleyCd = 2.6;
+        for (const s of [-1, 1]) {
+          const gx = b.x + Math.cos(a + s * 1.2) * 85, gy = b.y + Math.sin(a + s * 1.2) * 85;
+          for (const sp of [-0.12, 0.12]) w.enemyShoot(gx, gy, Math.atan2(w.rocket.y - gy, w.rocket.x - gx) + sp, 320, 8 * b.dmgMult, '#ff5722', 7);
+        }
+      }
+      b.spawnCd = (b.spawnCd ?? 6) - dt;
+      if (b.spawnCd <= 0) { b.spawnCd = 9; for (let i = 0; i < 2; i++) w.spawnEnemy('fighter', b.x + rand(-80, 80), b.y + rand(-80, 80)); }
+      if (b.hp < b.maxHp / 2) {
+        b.waveCd = (b.waveCd ?? 1) - dt;
+        if (b.waveCd <= 0) { b.waveCd = 5; for (let i = 0; i < 24; i++) w.enemyShoot(b.x, b.y, i / 24 * TAU, 220, 7 * b.dmgMult, '#ffeb3b', 8); w.shake = 8; }
+      }
+      b.parts[0].x = b.x; b.parts[0].y = b.y;
+    },
+    draw(ctx, b, time) {
+      const r = b.parts[0].r;
+      ctx.save(); ctx.rotate((b.face || 0) + Math.PI / 2);
+      ctx.fillStyle = '#546e7a';
+      for (const s of [-1, 1]) {
+        ctx.fillRect(s * r * 1.05 - r * 0.2, -r * 0.6, r * 0.4, r * 0.9);
+        ctx.fillStyle = '#263238'; ctx.fillRect(s * r * 1.05 - r * 0.1, -r * 0.95, r * 0.2, r * 0.4); ctx.fillStyle = '#546e7a';
+      }
+      ctx.fillStyle = b.flash ? '#fff' : '#90a4ae';
+      ctx.fillRect(-r * 0.85, -r * 0.75, r * 1.7, r * 1.5);
+      ctx.lineWidth = 6; ctx.strokeStyle = '#37474f'; ctx.strokeRect(-r * 0.85, -r * 0.75, r * 1.7, r * 1.5);
+      ctx.fillStyle = '#263238'; ctx.fillRect(-r * 0.6, -r * 0.45, r * 1.2, r * 0.35);
+      const scan = Math.sin(time * 4) * r * 0.4;
+      disc(ctx, scan, -r * 0.27, r * 0.13, b.hp < b.maxHp / 2 ? '#ff1744' : '#00e5ff');
+      for (let i = 0; i < 4; i++) disc(ctx, (i - 1.5) * r * 0.35, r * 0.35, r * 0.08, Math.floor(time * 6 + i) % 2 ? '#ffeb3b' : '#ff6f00');
+      ctx.fillStyle = '#37474f'; ctx.fillRect(-3, -r * 1.1, 6, r * 0.35);
+      disc(ctx, 0, -r * 1.12, r * 0.08, Math.sin(time * 10) > 0 ? '#ff1744' : '#b71c1c');
+      ctx.restore();
     },
   },
 };
